@@ -1,0 +1,94 @@
+name: Full Deploy to AWS (Docker)
+
+on:
+  push:
+    branches:
+      - main
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Deploy to EC2 via SSH
+        uses: appleboy/ssh-action@v0.1.6
+        with:
+          host: ${{ secrets.HOST }}
+          username: ubuntu
+          key: ${{ secrets.KEY }}
+          script: |
+            set -e
+
+            echo "================ INSTALL DOCKER (AUTO) ================"
+
+            if ! command -v docker >/dev/null 2>&1; then
+              sudo apt update -y
+              sudo apt install -y ca-certificates curl gnupg lsb-release
+
+              sudo install -m 0755 -d /etc/apt/keyrings
+
+              curl -fsSL https://download.docker.com/linux/ubuntu/gpg | \
+              sudo gpg --dearmor -o /etc/apt/keyrings/docker.gpg
+
+              echo \
+              "deb [arch=$(dpkg --print-architecture) signed-by=/etc/apt/keyrings/docker.gpg] https://download.docker.com/linux/ubuntu \
+              $(lsb_release -cs) stable" | \
+              sudo tee /etc/apt/sources.list.d/docker.list > /dev/null
+
+              sudo apt update -y
+
+              sudo apt install -y docker-ce docker-ce-cli containerd.io docker-buildx-plugin docker-compose-plugin
+
+              sudo systemctl enable docker
+              sudo systemctl start docker
+            fi
+
+            echo "================ FIX DOCKER PERMISSION ================"
+            sudo chmod 666 /var/run/docker.sock || true
+
+            echo "================ PROJECT UPDATE ================"
+
+            if [ ! -d "/home/ubuntu/vinstagram" ]; then
+              git clone https://github.com/Thriveni-9052/vinstagram.git /home/ubuntu/vinstagram
+            fi
+
+            cd /home/ubuntu/vinstagram
+            git pull origin main
+
+            echo "================ FREE PORTS ================"
+
+             # kill processes using ports
+               sudo fuser -k 80/tcp || true
+               sudo fuser -k 8000/tcp || true
+
+            # stop nginx if running
+              sudo systemctl stop nginx || true
+              sudo systemctl disable nginx || true
+
+             # stop & remove ALL docker containers
+              docker stop $(docker ps -aq) || true
+              docker rm $(docker ps -aq) || true
+
+            echo "================ CLEAN OLD CONTAINERS ================"
+
+             # stop running containers (if any)
+               docker ps -q | xargs -r docker stop
+
+             # remove all containers
+               docker ps -aq | xargs -r docker rm
+
+             # remove unused data
+               docker system prune -f
+
+            echo "================ DOCKER DEPLOY ================"
+
+            # stop old compose (if exists)
+              docker compose down || true
+
+            # build & start fresh
+              docker compose up -d --build
+
+              
